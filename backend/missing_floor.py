@@ -230,7 +230,7 @@ def get_sessions(branch_id):
     for approval_payload in completed_payloads:
         emit_update(
             branch_id,
-            "tab1_cleared" if approval_payload["day_reset"] else "tab1_approved",
+            "tab1_approved",
             approval_payload,
         )
     return jsonify(result)
@@ -295,7 +295,7 @@ def scan(branch_id):
         approval_payload["_source_device_id"] = source_device_id
         emit_update(
             branch_id,
-            "tab1_cleared" if approval_payload["day_reset"] else "tab1_approved",
+            "tab1_approved",
             approval_payload,
         )
         return jsonify({
@@ -379,7 +379,7 @@ def tick_size(branch_id):
             approval_payload["_source_device_id"] = source_device_id
         emit_update(
             branch_id,
-            "tab1_cleared" if approval_payload["day_reset"] else "tab1_approved",
+            "tab1_approved",
             approval_payload,
         )
         return jsonify({"ok": True, "approved": True, "approval": approval_payload})
@@ -415,7 +415,7 @@ def approve_session(branch_id, session_id):
 
     emit_update(
         branch_id,
-        "tab1_cleared" if approval_payload["day_reset"] else "tab1_approved",
+        "tab1_approved",
         approval_payload,
     )
     return jsonify({

@@ -128,6 +128,44 @@ def list_pending(branch_id):
     return jsonify(result)
 
 
+@missing_warehouse_bp.route("/summary", methods=["GET"])
+@require_branch
+def sales_summary(branch_id):
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """SELECT COUNT(*) AS sold,
+                      COUNT(CASE WHEN status='restocked' THEN 1 END) AS picked,
+                      COUNT(CASE WHEN status='missing' THEN 1 END) AS missing
+               FROM missing_warehouse
+               WHERE branch_id=? AND scanned_at >= ?
+                 AND status IN ('pending', 'restocked', 'missing')""",
+            (branch_id, _today()),
+        ).fetchone()
+        return jsonify(dict(row))
+    finally:
+        conn.close()
+
+
+@missing_warehouse_bp.route("/missing-today", methods=["GET"])
+@require_branch
+def missing_today(branch_id):
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """SELECT mw.id, mw.sku, mw.color, mw.size, mw.restocked_at AS created_at,
+                      wl.location AS location_hint
+               FROM missing_warehouse mw
+               LEFT JOIN warehouse_locations wl ON wl.branch_id=mw.branch_id AND wl.sku=mw.sku
+               WHERE mw.branch_id=? AND mw.scanned_at >= ? AND mw.status='missing'
+               ORDER BY mw.scanned_at DESC, mw.id DESC""",
+            (branch_id, _today()),
+        ).fetchall()
+        return jsonify({"items": [dict(row) for row in rows]})
+    finally:
+        conn.close()
+
+
 @missing_warehouse_bp.route("/scan", methods=["POST"])
 @require_branch
 def scan_sold(branch_id):
@@ -191,8 +229,25 @@ def mark_restocked(branch_id, item_id):
     conn.execute(
         """UPDATE missing_warehouse
            SET status='restocked', restocked_at=datetime('now','localtime')
-           WHERE id=? AND branch_id=?""",
+           WHERE id=? AND branch_id=? AND status='pending'""",
         (item_id, branch_id)
+    )
+    conn.commit()
+    changed = conn.total_changes
+    conn.close()
+    if not changed:
+        return jsonify({"error": "not_found"}), 404
+    emit_update(branch_id, "tab2_item_restocked", {"id": item_id})
+    return jsonify({"ok": True})
+
+
+@missing_warehouse_bp.route("/<int:item_id>/cancel", methods=["POST"])
+@require_branch
+def cancel_scan(branch_id, item_id):
+    conn = get_connection()
+    conn.execute(
+        "DELETE FROM missing_warehouse WHERE id=? AND branch_id=? AND status='pending'",
+        (item_id, branch_id),
     )
     conn.commit()
     changed = conn.total_changes

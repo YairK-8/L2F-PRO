@@ -2817,8 +2817,15 @@ body.app-dark :is(#morningPickingModal,#warehousePickingModal) .pick-product-siz
         </button>
         <div class="queue-box warehouse-scan-queue">
           <div class="queue-title">
-            <div class="small"><span id="warehouseQueueCount" class="warehouse-queue-count">0</span> ממתינים לליקוט</div>
+            <div id="salesDailySummary" class="small" hidden></div>
+            <button id="salesMissingCount" class="btn-ghost" type="button" style="min-height:28px;padding:2px 9px;font-size:11px;line-height:1.2;border-radius:999px" hidden onclick="openSalesMissingDetails()" aria-haspopup="dialog"></button>
           </div>
+          <dialog id="salesMissingDetails" dir="rtl" aria-labelledby="salesMissingTitle" style="width:min(90vw,420px);max-height:75vh;border:1px solid var(--line,#ddd);border-radius:20px;padding:16px">
+            <form method="dialog"><button class="btn-ghost" aria-label="סגירה">×</button></form>
+            <h3 id="salesMissingTitle">חוסרים בהשלמות מכר היום</h3>
+            <input id="salesMissingSearch" type="text" inputmode="numeric" placeholder="חיפוש לפי מק״ט..." aria-label="חיפוש חוסרים לפי מק״ט" oninput="renderSalesMissingDetails()">
+            <div id="salesMissingItems" class="list approved-missing-list" aria-live="polite"></div>
+          </dialog>
           <div id="missingWhList" class="list"></div>
         </div>
         <div class="warehouse-page-footer">
@@ -4016,6 +4023,7 @@ function initSocketIO(){
     loadMissingFloor();
   });
   _socket.on('tab1_cleared',()=>{
+    _morningPickApprovedIds.clear();
     _sessions={};
     renderSessionsList();
     updateStat1();
@@ -5973,6 +5981,7 @@ let _morningPickSessionId=null;
 let _suspendMorningPickRender=false;
 let _morningPickProgressAisle='all';
 let _morningPickProgressIds=new Set();
+let _morningPickApprovedIds=new Set();
 let _morningPickMotion='';
 let _morningPickNavigating=false;
 let _morningPickClosing=false;
@@ -6055,6 +6064,7 @@ function setMorningView(view){
 }
 
 function openMorningPickingModal(){
+  _morningPickApprovedIds.clear();
   resetMorningPickProgress();
   renderMorningPicking();
   $('morningPickingModal')?.classList.add('open');
@@ -6135,7 +6145,7 @@ function getMorningPickProgress(rows){
   const remainingIds=new Set(rows.map(session=>Number(session.id)));
   const total=_morningPickProgressIds.size;
   const remaining=[..._morningPickProgressIds].filter(id=>remainingIds.has(id)).length;
-  const completed=Math.max(0,total-remaining);
+  const completed=[..._morningPickProgressIds].filter(id=>!remainingIds.has(id) && _morningPickApprovedIds.has(id)).length;
   return {total,remaining,completed,percent:total?Math.round((completed/total)*100):0};
 }
 
@@ -6192,7 +6202,7 @@ function renderMorningPicking(){
   renderMorningPickAisleFilter(pickProgress);
   if(!rows.length){
     _morningPickSessionId=null;
-    content.innerHTML=pickProgress.total
+    content.innerHTML=pickProgress.total > 0 && pickProgress.completed===pickProgress.total
       ? renderPickCompletion('morning',pickProgress.total)
       : '<div class="morning-pick-window-meta"><span>אין פריטים לליקוט</span><div class="morning-pick-window-progress" aria-label="התקדמות ליקוט"><i style="width:0%"></i></div></div><div class="morning-pick-empty">אין פריטים לליקוט בשורה שנבחרה</div>';
     _morningPickMotion='';
@@ -6578,12 +6588,7 @@ function upsertSessionCard(s){
 }
 
 function onSessionApproved(data){
-  if(data?.day_reset){
-    _sessions={};
-    renderSessionsList();
-    updateStat1();
-    return;
-  }
+  _morningPickApprovedIds.add(Number(data.session_id));
   removeSessionCard(data.session_id);
   updateStat1();
 }
@@ -7203,6 +7208,7 @@ function renderWhQueue(){
 
 async function loadMissingWh(){
   const rows=await GET('/api/missing-warehouse');
+  scheduleSalesSummary();
   if(_missingWarehouseLoaded && rowsStateSignature(rows)===rowsStateSignature(Object.values(_whItems))) return false;
   _missingWarehouseLoaded=true;
   _whItems={};
@@ -7285,9 +7291,9 @@ function appendWhItem(item){
   }
 }
 
-async function markRestocked(id){
-  const res=await POST(`/api/missing-warehouse/${id}/restock`);
-  if(res?.error) return false;
+async function markRestocked(id, action='restock'){
+  const res=await POST(`/api/missing-warehouse/${id}/${action}`);
+  if(!res?.ok) return false;
   removeWhItem(id);
   return true;
 }
@@ -7300,7 +7306,10 @@ async function markPicked(id){
 }
 
 async function cancelWarehouseScan(id){
-  await markRestocked(id);
+  if(!await markRestocked(id, 'cancel')){
+    toast('לא ניתן לבטל את הסריקה');
+    return;
+  }
   toast('הסריקה בוטלה');
 }
 
@@ -7316,11 +7325,76 @@ async function markWarehouseMissing(id){
   return true;
 }
 
+let salesMissingGroups=null;
+function renderSalesMissingDetails(){
+  if(!salesMissingGroups) return;
+  const list=$('salesMissingItems');
+  const query=$('salesMissingSearch').value.trim();
+  const rows=salesMissingGroups.filter(row=>row.sku.includes(query));
+  if(!rows.length){
+    list.textContent=query ? 'לא נמצאו חוסרים עבור המק״ט הזה.' : 'אין פריטים שסומנו כחסרים היום.';
+    return;
+  }
+  list.innerHTML=rows.map(row=>`
+    <div class="kv missing-approved-row">
+      <div class="missing-approved-copy">
+        <div class="missing-approved-head"><b>${esc(row.sku)}</b><span>·</span><span>${esc(row.color)}</span></div>
+        <div class="missing-approved-sizes">${row.items.map(item=>`<span class="chip missing-chip">${esc(item.size).toUpperCase()}</span>`).join('')}</div>
+        <div class="missing-approved-meta">
+          ${row.location_hints.map(location=>`<span class="locHintBadge">📍 ${esc(location)}</span>`).join('')}
+          <span>${row.items.length} פריטים${row.created_at ? ` · ${esc(row.created_at)}` : ''}</span>
+        </div>
+      </div>
+    </div>`).join('');
+}
+
+async function openSalesMissingDetails(){
+  const dialog=$('salesMissingDetails'), list=$('salesMissingItems');
+  salesMissingGroups=null;
+  $('salesMissingSearch').value='';
+  list.textContent='טוען…';
+  dialog.showModal();
+  try {
+    const result=await GET('/api/missing-warehouse/missing-today');
+    if(!Array.isArray(result?.items)) throw new Error('Missing list unavailable');
+    salesMissingGroups=groupMissingFloorRows(result.items);
+    renderSalesMissingDetails();
+  } catch {
+    list.textContent='לא ניתן לטעון את הפירוט כרגע.';
+  }
+}
+
+var salesSummaryTimer, salesSummaryVersion=0;
+function scheduleSalesSummary(){
+  const version=++salesSummaryVersion;
+  clearTimeout(salesSummaryTimer);
+  salesSummaryTimer=setTimeout(async ()=>{
+    const target=$('salesDailySummary');
+    const missing=$('salesMissingCount');
+    if(!target) return;
+    try {
+      const summary=await GET('/api/missing-warehouse/summary');
+      if(version!==salesSummaryVersion) return;
+      if(!Number.isInteger(summary?.sold) || !Number.isInteger(summary?.picked)){
+        target.hidden=true;
+        missing.hidden=true;
+        return;
+      }
+      target.textContent=`היום: נמכרו ${summary.sold} · לוקטו ${summary.picked}`;
+      target.hidden=false;
+      missing.textContent=`חסרים ${summary.missing}`;
+      missing.hidden=!Number.isInteger(summary.missing);
+    } catch {
+      if(version===salesSummaryVersion) target.hidden=missing.hidden=true;
+    }
+  },150);
+}
+
 function updateStat2(){
+  scheduleSalesSummary();
   const total=getWhSortedItems().length;
   $('stat2Pending').textContent=total;
   if($('warehousePickingCount')) $('warehousePickingCount').textContent=total;
-  if($('warehouseQueueCount')) $('warehouseQueueCount').textContent=total;
   updateNavQueueBadge('t2','warehouseNavCount',total,'השלמות מכר');
 }
 

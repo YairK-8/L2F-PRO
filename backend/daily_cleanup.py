@@ -130,8 +130,7 @@ def clear_expired_operational_data(now=None, force=False):
 
     for branch_id in floor_branches:
         emit_update(branch_id, "tab1_floor_missing_cleared", {"cutoff": cutoff})
-    for branch_id in morning_branches:
-        emit_update(branch_id, "tab1_cleared", {"cutoff": cutoff})
+    # Only approved history was deleted; open morning sessions are unchanged.
     for branch_id in warehouse_branches:
         emit_update(branch_id, "tab2_cleared", {"cutoff": cutoff})
     for branch_id in location_branches:
